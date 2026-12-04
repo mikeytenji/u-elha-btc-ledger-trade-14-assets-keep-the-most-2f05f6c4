@@ -95,11 +95,19 @@ function decide(line: string): string {
     s.pending = null;
     if (p.t === t - STEP_MS) {
       if (p.side === "buy") {
-        const qty = ((p.spend * FEE_NUM) / FEE_DEN) * SCALE / open;
-        btcBalance -= p.spend;
-        s.qty += qty;
-        s.held = true;
-        s.peakClose = open;
+        // Fill guard: the replay rejects a buy whose quantity floors to 0
+        // (and a zero open would throw on division), leaving the holding
+        // unchanged and taking no BTC. Mirror that here instead of
+        // marking an empty position as held.
+        if (open > 0n) {
+          const qty = ((p.spend * FEE_NUM) / FEE_DEN) * SCALE / open;
+          if (qty > 0n) {
+            btcBalance -= p.spend;
+            s.qty += qty;
+            s.held = true;
+            s.peakClose = open;
+          }
+        }
       } else {
         const gross = (s.qty * open) / SCALE;
         const proceeds = (gross * FEE_NUM) / FEE_DEN;
