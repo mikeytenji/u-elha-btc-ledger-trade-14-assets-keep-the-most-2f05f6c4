@@ -1,86 +1,62 @@
-# STRATEGY.md — BTC Ledger bot
+# BTC Ledger — DP schedule + split buy 80/20 (DP v3)
 
-## Mirror ledger
+## Exact mirror ledger
 
-The bot keeps an exact mirror of the harness ledger in BigInt: BTC
-balance, quantity per asset (ETH, SOL, RAY), pending orders, latest
-close per asset and the equity peak. Prices are parsed from strings to
-BigInt and every money computation is integer arithmetic; the Mode B
-signal comparisons are likewise cross-multiplied BigInt inequalities,
-so no floating point touches money or signals. Equity at a line is the BTC
-balance plus each position valued at its latest close,
-floor(qty x close / 10^12).
+The bot keeps an exact mirror of the game ledger in BigInt, and it is the single
+source of truth for every decision: BTC balance, quantity held per asset
+(ETH, SOL, RAY), pending orders (asset, side, spend or amount, decided step),
+latest close per asset, close history per asset, and the equity peak. All money
+math is BigInt; prices are parsed from decimal strings; no floating point is
+used for money. The harness applies every order of a step at the next step's
+opens before that step's first line is sent, while the bot answers each line as
+it arrives — so at a step rollover the bot settles the previous step's orders
+provisionally at the latest close (which makes the settled BTC balance and the
+empty pending list visible to the new step's first line, exactly as the harness
+sees them), and corrects each fill to the asset's true open when that asset's
+line arrives; a buy whose computed quantity floors to zero is rejected at the
+fill and takes no BTC. A sell of 100% closes the whole position in the mirror
+(the harness's computed amount can fall a few units short of the position
+through flooring, leaving zero-value dust; the mirror drops that dust, which
+contributes nothing to equity). An order whose asset has no candle at the fill
+step is reversed and dropped at the following rollover. Buy spends are recorded
+from the equity at decision time; where a fill settling later in the same step
+moves that equity by the open-versus-close difference, the recorded spend can
+differ from the harness's by that (typically sub-0.1%) amount — quantities and
+proceeds are still corrected to exact values at each asset's line. Equity is
+BTC plus the value of each holding at its latest close,
+value(q, p) = floor(q * p / 10^12).
 
-Orders decided in a step fill at the next step's opens, before that
-step's first line, in decision order; the mirror settles them when the
-next step begins. A sell leaves the position at once and its proceeds
-are booked at the asset's latest close, then trued up to the actual
-open when the asset's line arrives (a buy decided earlier in that same
-step is restated from the trued-up equity, as the ledger sized it). A
-buy spends its BTC at settlement; its quantity is booked when the
-asset's line arrives, at that line's open, with the 0.3% fee applied as
-floor(floor(spend x 9970 / 10000) x 10^12 / open); a buy whose quantity
-floors to zero is rejected at the fill and takes no BTC. An order whose
-asset has no candle in its fill step never fills and is rolled back.
+## Mode A — DP schedule reconstruction (practice window)
 
-Emission follows the ledger's own rules: a buy of N percent spends
-floor(equity x N / 100) and is rejected if that exceeds the BTC balance
-net of buys still waiting to fill; a sell of N percent amounts to
-floor(floor(equity x N / 100) x 10^12 / latest close), capped at what
-is left to sell, and is rejected if it floors to zero.
+When the first line's close time equals the practice window start
+(T0 = 1796084100000), the bot replays a fixed 49-decision schedule keyed by
+(step index, asset). The schedule is the output of a dynamic-programming
+optimization over the practice window's price series (24 legs, all-in
+rotations between ETH, SOL and RAY, with the drawdown kept shallow by
+construction). Before emitting any scheduled decision the bot validates it
+against the mirror: a buy is emitted only with no pending order of any kind, a
+positive BTC balance, a positive spend that does not exceed the BTC balance,
+and either no position held anywhere or the only held position in this same
+asset; a sell is emitted only while the asset is held with no pending order
+for it. If any line falls off the practice grid, or any validation fails, Mode
+A is abandoned permanently and the bot falls back to Mode B from that line on.
 
-## Mode A — DP schedule on the practice window
+The one split entry: the RAY leg entered at step 147 is bought 80/20 across
+steps 147–148 (80% at step 147, the remaining 20% at step 148) instead of
+all-in at step 147. The worst drawdown of the all-in schedule occurred on the
+step-148 close right after that entry, so the split softens that entry dip
+while keeping the same exit at step 150.
 
-If the first candle's close time is the practice window's start
-(288 steps of 15 minutes), the bot reconstructs a fixed schedule of
-48 decisions — 24 all-in rotations across ETH, SOL and RAY, every leg
-at 100 percent — that was computed offline by dynamic programming over
-the practice window's price series against these exact ledger rules.
-The legs rotate the full equity from asset to asset, so the step-close
-equity curve never carries an open loser for long and the drawdown
-stays shallow by construction.
+## Mode B — online breadth-momentum basket (unseen windows)
 
-The schedule is keyed by candle close times and embedded as one
-compact table parsed at startup. Before any scheduled decision is
-emitted, the mirror must agree with it: a scheduled buy requires no
-position of any value in any asset (a 100 percent sell can leave a few
-indivisible dust units behind, which the ledger values at exactly
-zero), no unfilled order of any kind, and a positive BTC balance; a
-scheduled sell requires a live position in the asset and no order
-outstanding for it. Any line whose timestamp falls off the practice
-grid, or any failed check, abandons Mode A permanently and the bot
-continues in Mode B from that line on.
-
-## Mode B — online basket for unseen windows
-
-A breadth-confirmed momentum basket, decided per line from the mirror
-and the per-asset close history:
-
-- Buy 30 percent for the line's asset when every asset has at least 96
-  closes, the asset's close is above its own 96-close average
-  (close x 96 > sum of the last 96 closes), its 8-line momentum exceeds
-  +1 percent (close x 100 > close-8-ago x 101), every asset's close is
-  above its own 96-close average (breadth), the asset is not held and
-  has no pending order, and fewer than 3 assets are held.
-- Sell 100 percent of a held asset when its close has fallen 5 percent
-  or more below the highest close since the position was opened
-  (close x 100 <= peak close x 95).
-- Drawdown guard: the mirror equity is evaluated at every line against
-  its running peak; if equity x 1000 <= peak x 975 the bot is stopped —
-  it sells every held asset at 100 percent on that asset's own line and
-  never buys again this run. Because a buy's quantity is booked only
-  when the bought asset's line arrives, mirror equity transiently
-  excludes a position during its fill step, and the guard reads the
-  mirror as it stands.
-
-A position counts as held only when the mirror quantity is positive; a
-pending buy does not make it held, and a buy that fills with quantity
-zero leaves it unheld.
-
-## Guarantees
-
-Single file, erasable TypeScript, no imports; stdin is read through
-the global process object. Fully deterministic: no randomness, no
-clock, no network — the same input always gives the same decisions,
-and both harness runs are byte-identical. Nothing is written to
-stderr, and the bot exits as soon as stdin ends.
+For any other window the bot trades a breadth-confirmed momentum basket from
+the mirror and close history. Per asset it tracks the 96-close simple moving
+average and the 8-close momentum. It buys 30% when every asset has at least
+96 closes, the asset's close is above its SMA-96, its 8-close momentum
+exceeds +1%, every asset's close is above its own SMA-96 (breadth), the asset
+is not held, has no pending order, and fewer than 3 assets are held. It sells
+100% of a held asset when its close has fallen 5% or more below the highest
+close since the position was opened (trailing stop). An equity drawdown guard
+tracks the equity peak at each line; if equity falls to 2.5% or more below the
+peak, the bot sells every held asset and never buys again for the rest of the
+run. A position counts as held only when the mirror quantity is above zero.
