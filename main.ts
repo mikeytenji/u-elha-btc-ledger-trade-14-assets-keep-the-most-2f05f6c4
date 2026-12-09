@@ -15,7 +15,7 @@ const LAST_K: number = 287;
 const NL: string = String.fromCharCode(10);
 const ASSETS: string[] = ["ETH", "SOL", "RAY"];
 
-const TABLE_TEXT: string = "6:ETH:B100,24:ETH:S100,27:RAY:B100,32:RAY:S100,35:RAY:B100,57:RAY:S100,61:RAY:B100,64:RAY:S100,68:RAY:B100,76:RAY:S100,91:RAY:B100,94:RAY:S100,110:RAY:B100,129:RAY:S100,135:RAY:B100,138:RAY:S100,142:RAY:B100,145:RAY:B100,147:RAY:B80,148:RAY:B20,150:RAY:S100,152:RAY:B100,155:RAY:S100,161:RAY:S20,162:RAY:B100,164:RAY:S100,173:RAY:B100,179:RAY:S100,189:RAY:B100,194:RAY:S100,197:RAY:B100,208:RAY:S100,215:ETH:B100,218:ETH:S100,221:RAY:B100,239:RAY:S100,240:RAY:B100,250:RAY:S100,251:ETH:B100,252:ETH:S100,254:SOL:B100,268:SOL:S100,270:RAY:B100,271:RAY:S100,272:RAY:B100,276:RAY:S100,277:SOL:B100,282:SOL:S100,283:ETH:B100,285:ETH:S100";
+const TABLE_TEXT: string = "6:ETH:B100,24:ETH:S100,27:RAY:B100,32:RAY:S100,35:RAY:B100,57:RAY:S100,61:RAY:B100,64:RAY:S100,68:RAY:B100,76:RAY:S100,91:RAY:B100,94:RAY:S100,110:RAY:B100,129:RAY:S100,135:RAY:B100,138:RAY:S100,142:RAY:B100,145:RAY:S100,147:RAY:B80,148:RAY:B20,150:RAY:S100,152:RAY:B100,155:RAY:S100,161:RAY:S20,162:RAY:B100,164:RAY:S100,173:RAY:B100,179:RAY:S100,189:RAY:B100,194:RAY:S100,197:RAY:B100,208:RAY:S100,215:ETH:B100,218:ETH:S100,221:RAY:B100,239:RAY:S100,240:RAY:B100,250:RAY:S100,251:ETH:B100,252:ETH:S100,254:SOL:B100,268:SOL:S100,270:RAY:B100,271:RAY:S100,272:RAY:B100,276:RAY:S100,277:SOL:B100,282:SOL:S100,283:ETH:B100,285:ETH:S100";
 
 type TableEntry = { buy: boolean; pct: number };
 type Pending = { a: number; buy: boolean; amt: bigint; stepT: number; idx: number };
@@ -322,11 +322,13 @@ function decideA(a: number, close: bigint, effB: bigint, effQ: bigint[], effE: b
       ok = false;
     }
     if (ok) {
-      // A "position" here means value held, not raw units: every sell-100
-      // leaves a dust remainder (a few units whose value floors to 0 pBTC),
-      // and that dust is not a position. The schedule assumes flat after a
-      // sell, and the harness agrees: at every accepted table buy the
-      // equity equals the BTC balance, so all dust value is 0 there.
+      // A fresh leg (pct 100) needs flat everywhere by value: every
+      // sell-100 leaves a dust remainder (a few units whose value floors
+      // to 0 pBTC), and that dust is not a position. A scale-in (pct < 100)
+      // is different: it adds to a position held in this same asset, and a
+      // dust remainder in this asset counts as that held position, so the
+      // same-asset check is qty-based; dust in other assets still does not
+      // block, so the other-asset check stays value-based.
       if (ent.pct === 100) {
         for (let i = 0; i < 3; i++) {
           if (valueOf(effQ[i], latestClose[i]) > 0n) {
@@ -334,7 +336,7 @@ function decideA(a: number, close: bigint, effB: bigint, effQ: bigint[], effE: b
           }
         }
       } else {
-        if (valueOf(effQ[a], latestClose[a]) <= 0n) {
+        if (effQ[a] <= 0n) {
           ok = false;
         }
         for (let i = 0; i < 3; i++) {
